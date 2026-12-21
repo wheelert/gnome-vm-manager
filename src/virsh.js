@@ -1,6 +1,9 @@
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import {
+    localQemuPidPath,
+} from "./libvirtUri.js";
+import {
     parseVirshOutput,
     parseDomInfo,
     parseDomIfAddr,
@@ -14,11 +17,11 @@ let _eventCancellable = null;
 /**
  * Run a virsh command and return stdout.
  */
-function runVirsh(args) {
+function runVirsh(uri, args) {
     return new Promise((resolve, reject) => {
         try {
             const proc = Gio.Subprocess.new(
-                ["virsh", "-c", "qemu:///system", ...args],
+                ["virsh", "-c", uri, ...args],
                 Gio.SubprocessFlags.STDOUT_PIPE |
                     Gio.SubprocessFlags.STDERR_PIPE,
             );
@@ -53,10 +56,10 @@ function runVirsh(args) {
  * Run `virsh list --all` and return an array of VM objects.
  * Each object: { name: string, state: string, autostart: boolean }
  */
-export async function getVirtualMachines() {
+export async function getVirtualMachines(uri) {
     const [allOutput, autostartOutput] = await Promise.all([
-        runVirsh(["list", "--all"]),
-        runVirsh(["list", "--all", "--autostart"]),
+        runVirsh(uri, ["list", "--all"]),
+        runVirsh(uri, ["list", "--all", "--autostart"]),
     ]);
 
     const allVms = parseVirshOutput(allOutput);
@@ -74,14 +77,14 @@ export async function getVirtualMachines() {
 /**
  * Get details for a specific VM (RAM, CPU, IP).
  */
-export async function getVmDetails(vmName, isRunning) {
+export async function getVmDetails(uri, vmName, isRunning) {
     const promises = [
-        runVirsh(["dominfo", vmName]),
-        runVirsh(["domblkinfo", vmName, "--all"]).catch(() => ""),
+        runVirsh(uri, ["dominfo", vmName]),
+        runVirsh(uri, ["domblkinfo", vmName, "--all"]).catch(() => ""),
     ];
     if (isRunning) {
         // domifaddr can fail if the VM is booting or has no network agent
-        promises.push(runVirsh(["domifaddr", vmName]).catch(() => ""));
+        promises.push(runVirsh(uri, ["domifaddr", vmName]).catch(() => ""));
     }
 
     const results = await Promise.all(promises);
@@ -104,15 +107,15 @@ export async function getVmDetails(vmName, isRunning) {
 /**
  * Run a virsh action on a VM (e.g. start, shutdown, destroy, suspend, resume, reboot).
  */
-export function runVirshAction(action, vmName) {
-    return runVirsh([action, vmName]);
+export function runVirshAction(uri, action, vmName) {
+    return runVirsh(uri, [action, vmName]);
 }
 
 /**
  * Fetch live CPU time and balloon memory stats for a running VM.
  */
-export async function getVmLiveStats(vmName) {
-    const output = await runVirsh(["domstats", "--cpu-total", "--balloon", vmName]);
+export async function getVmLiveStats(uri, vmName) {
+    const output = await runVirsh(uri, ["domstats", "--cpu-total", "--balloon", vmName]);
     return parseDomStats(output);
 }
 
@@ -139,10 +142,11 @@ function _readFileAsync(path) {
  * the QEMU process start time from /proc/<pid>/stat.
  * Returns null if anything fails (VM not running, no pid file, etc.).
  */
-export async function getVmStartTimeMs(vmName) {
+export async function getVmStartTimeMs(uri, vmName) {
     try {
-        // libvirt writes the QEMU process PID here when the VM is running
-        const pidStr = await _readFileAsync(`/run/libvirt/qemu/${vmName}.pid`);
+        const pidPath = localQemuPidPath(uri, vmName, GLib.get_user_runtime_dir());
+        if (!pidPath) return null;
+        const pidStr = await _readFileAsync(pidPath);
         if (!pidStr) return null;
         const pid = parseInt(pidStr.trim());
         if (isNaN(pid) || pid <= 0) return null;
@@ -174,11 +178,11 @@ export async function getVmStartTimeMs(vmName) {
 /**
  * Toggle autostart for a VM.
  */
-export function toggleAutoStart(vmName, enable) {
+export function toggleAutoStart(uri, vmName, enable) {
     const args = enable
         ? ["autostart", vmName]
         : ["autostart", "--disable", vmName];
-    return runVirsh(args);
+    return runVirsh(uri, args);
 }
 
 /**
@@ -186,13 +190,13 @@ export function toggleAutoStart(vmName, enable) {
  * Calls onEvent(line) for each event line received.
  * Calls onDied() if the subprocess exits unexpectedly.
  */
-export function startEventListener(onEvent, onDied) {
+export function startEventListener(uri, onEvent, onDied) {
     stopEventListener();
 
     _eventCancellable = new Gio.Cancellable();
 
     _eventProc = Gio.Subprocess.new(
-        ["virsh", "-c", "qemu:///system", "event", "--all", "--loop"],
+        ["virsh", "-c", uri, "event", "--all", "--loop"],
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
     );
 

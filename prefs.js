@@ -3,6 +3,7 @@ import Gtk from "gi://Gtk";
 import GLib from "gi://GLib";
 import { ExtensionPreferences } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 import { TERMINAL_PROFILES, getEffectiveTerminalProfile } from "./src/terminal.js";
+import { isValidLibvirtUri, normalizeLibvirtUri } from "./src/libvirtUri.js";
 
 export default class VmManagerPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
@@ -71,5 +72,23 @@ export default class VmManagerPreferences extends ExtensionPreferences {
             settings.set_string("ssh-default-user", userRow.get_text());
         });
         sshGroup.add(userRow);
+
+        const connectGroup = new Adw.PreferencesGroup({
+            title: "Connect",
+            description: "Active libvirt URI. The panel Connect menu can also add and switch URIs.",
+        });
+        page.add(connectGroup);
+
+        const uriRow = new Adw.EntryRow({
+            title: "libvirt URI",
+        });
+        uriRow.set_text(settings.get_string("libvirt-uri") || "qemu:///system");
+        uriRow.connect("changed", () => {
+            const uri = normalizeLibvirtUri(uriRow.get_text());
+            if (!isValidLibvirtUri(uri))
+                return;
+            settings.set_string("libvirt-uri", uri);
+        });
+        connectGroup.add(uriRow);
     }
 }

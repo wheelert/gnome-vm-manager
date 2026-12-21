@@ -14,6 +14,8 @@ Manage QEMU/KVM virtual machines from the GNOME panel. A simple, native design t
 *   **SSH Integration:** Automatic IP address detection (requires guest agent) and one-click SSH access.
 *   **Bulk Management:** Manage all virtual machines simultaneously.
 *   **Event Driven:** Live status updates using libvirt events.
+*   **Connect:** Switch the panel between libvirt URIs (`qemu:///system`, `qemu:///session`, or a remote `qemu+ssh://` URI).
+*   **Remote Desktop:** Open the VM graphical console with virt-viewer on the active libvirt URI.
 
 ## Requirements
 *   **libvirt & QEMU/KVM:** Must be installed and configured on your system.

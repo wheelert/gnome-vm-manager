@@ -1,6 +1,5 @@
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
-import Clutter from "gi://Clutter";
 import St from "gi://St";
 import GLib from "gi://GLib";
 import Gio from "gi://Gio";
@@ -18,6 +17,12 @@ import {
 } from "./src/virsh.js";
 import { vmsChanged } from "./src/vmUtils.js";
 import { resolveTerminalArgv } from "./src/terminal.js";
+import {
+    DEFAULT_LIBVIRT_URI,
+    isValidLibvirtUri,
+    mergeLibvirtUris,
+    normalizeLibvirtUri,
+} from "./src/libvirtUri.js";
 
 function _formatUptime(ms) {
     const totalSec = Math.floor(ms / 1000);
@@ -31,17 +36,17 @@ function _formatUptime(ms) {
 export default class VmManagerProExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
+        this._connectionUri = this._readConnectionUri();
         this._vms = [];
+        this._lastFetchError = null;
         this._actionInProgressCount = 0;
         this._indicator = new VmIndicator();
         this._indicator.menu.actor.add_style_class_name("vm-menu-container");
         this._menuBuilder = new VmMenu(this);
 
-        this._panelClickId = this._indicator._box.connect("button-press-event", () => {
-            this._buildMenuSafely();
-            this._indicator.menu.toggle();
-            return Clutter.EVENT_STOP;
-        });
+        // PanelMenu.Button already toggles on ClickGesture "recognize".
+        // A second press handler that also toggles closes the menu immediately
+        // on GNOME 51. Rebuild when the menu opens instead.
 
         const menuScrollView = new St.ScrollView({
             hscrollbar_policy: St.PolicyType.NEVER,
@@ -89,11 +94,6 @@ export default class VmManagerProExtension extends Extension {
             this._initTimeoutId = null;
         }
 
-        if (this._panelClickId) {
-            this._indicator?._box.disconnect(this._panelClickId);
-            this._panelClickId = null;
-        }
-
         if (this._menuOpenId) {
             this._indicator?.menu.disconnect(this._menuOpenId);
             this._menuOpenId = null;
@@ -133,7 +133,7 @@ export default class VmManagerProExtension extends Extension {
     }
 
     _startEventListener() {
-        startEventListener(() => this._onVirshEvent(), () => this._onEventListenerDied());
+        startEventListener(this.connectionUri, () => this._onVirshEvent(), () => this._onEventListenerDied());
     }
 
     _onEventListenerDied() {
@@ -167,7 +167,7 @@ export default class VmManagerProExtension extends Extension {
 
     async _fetchVms() {
         try {
-            const vms = await getVirtualMachines();
+            const vms = await getVirtualMachines(this.connectionUri);
             this._lastFetchError = null;
             const startTimePromises = [];
 
@@ -178,7 +178,7 @@ export default class VmManagerProExtension extends Extension {
                 if (newVm.state === "running") {
                     if (!this._vmStartTimes.has(newVm.name)) {
                         startTimePromises.push(
-                            getVmStartTimeMs(newVm.name).then(t => {
+                            getVmStartTimeMs(this.connectionUri, newVm.name).then(t => {
                                 this._vmStartTimes.set(newVm.name, t ?? Date.now());
                             })
                         );
@@ -230,7 +230,7 @@ export default class VmManagerProExtension extends Extension {
 
     _runAction(action, vmName, skipRefresh = false) {
         this._actionInProgressCount++;
-        return runVirshAction(action, vmName)
+        return runVirshAction(this.connectionUri, action, vmName)
             .then(() => {
                 if (!skipRefresh) return this._fetchVms();
                 return null;
@@ -253,7 +253,7 @@ export default class VmManagerProExtension extends Extension {
         const timeout = 60000; 
 
         while (Date.now() - start < timeout) {
-            const vms = await getVirtualMachines();
+            const vms = await getVirtualMachines(this.connectionUri);
             const allMatch = vmNames.every(name => {
                 const vm = vms.find(v => v.name === name);
                 if (!vm) {
@@ -308,7 +308,7 @@ export default class VmManagerProExtension extends Extension {
             if (startTime) target.uptimeItem.label.text = `Up: ${_formatUptime(Date.now() - startTime)}`;
         }
 
-        getVmLiveStats(target.vm.name)
+        getVmLiveStats(this.connectionUri, target.vm.name)
             .then(stats => {
                 if (this._liveTarget !== target) return;
                 const now = Date.now();
@@ -340,10 +340,72 @@ export default class VmManagerProExtension extends Extension {
         } catch (e) { this._showError(`Failed to open terminal: ${e.message}`); }
     }
 
+    _virtViewerPath() {
+        for (const path of ["/usr/bin/virt-viewer", "/usr/sbin/virt-viewer"]) {
+            if (GLib.file_test(path, GLib.FileTest.IS_EXECUTABLE))
+                return path;
+        }
+        return GLib.find_program_in_path("virt-viewer");
+    }
+
+    _openConsole(vmName) {
+        const viewer = this._virtViewerPath();
+        if (!viewer) {
+            Main.notify("VM Manager", "virt-viewer is not installed.");
+            return;
+        }
+
+        try {
+            Gio.Subprocess.new([
+                viewer,
+                "--connect", this.connectionUri,
+                "--reconnect",
+                "--wait",
+                "--",
+                vmName,
+            ], Gio.SubprocessFlags.NONE);
+            this._indicator.menu.close();
+        } catch (e) {
+            this._showError(`Failed to open console: ${e.message}`);
+        }
+    }
+
+    get connectionUri() {
+        return this._connectionUri || DEFAULT_LIBVIRT_URI;
+    }
+
+    get connectionUris() {
+        return mergeLibvirtUris(this._settings.get_strv("libvirt-uris"), this.connectionUri);
+    }
+
+    _readConnectionUri() {
+        const saved = normalizeLibvirtUri(this._settings.get_string("libvirt-uri"));
+        return isValidLibvirtUri(saved) ? saved : DEFAULT_LIBVIRT_URI;
+    }
+
+    connectLibvirt(uri) {
+        const normalized = normalizeLibvirtUri(uri);
+        if (!isValidLibvirtUri(normalized))
+            return;
+
+        const uris = mergeLibvirtUris(this._settings.get_strv("libvirt-uris"), normalized);
+        this._settings.set_strv("libvirt-uris", uris);
+        this._settings.set_string("libvirt-uri", normalized);
+        this._connectionUri = normalized;
+        this._vms = [];
+        this._vmStartTimes?.clear();
+        this._lastFetchError = null;
+        stopEventListener();
+        this._startEventListener();
+        this._fetchVms().catch(() => {});
+        this._buildMenuSafely();
+    }
+
     _showError(message) {
         if (!this._indicator) return;
         const menu = this._indicator.menu;
         menu.removeAll();
+        this._menuBuilder?._addConnectMenu(menu);
         const item = new PopupMenu.PopupMenuItem(`Error: ${message}`, { reactive: false });
         item.label.clutter_text.line_wrap = true;
         menu.addMenuItem(item);

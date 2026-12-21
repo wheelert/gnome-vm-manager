@@ -6,6 +6,7 @@ import GLib from "gi://GLib";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { runVirshAction, getVmDetails, toggleAutoStart } from "./virsh.js";
 import { getActionsForState, getQuickActionForState } from "./vmUtils.js";
+import { isValidLibvirtUri, normalizeLibvirtUri } from "./libvirtUri.js";
 
 export class VmMenu {
     constructor(extension) {
@@ -23,10 +24,25 @@ export class VmMenu {
 
         if (!this._bgClickId) {
             menu.box.reactive = true;
+            // ClickGesture on this box claims the sequence and the VM / Start
+            // buttons never receive clicked. button-press-event still exists
+            // on 51 and PROPAGATE leaves the click for those buttons.
             this._bgClickId = menu.box.connect("button-press-event", () => {
                 this.resetBulkActions();
                 return Clutter.EVENT_PROPAGATE;
             });
+        }
+
+        this._addConnectMenu(menu);
+
+        if (this._ext._lastFetchError && this._ext._vms.length === 0) {
+            const errorItem = new PopupMenu.PopupMenuItem(
+                `Error: ${this._ext._lastFetchError}`,
+                { reactive: false },
+            );
+            errorItem.label.clutter_text.line_wrap = true;
+            menu.addMenuItem(errorItem);
+            return;
         }
 
         if (this._ext._vms.length === 0) {
@@ -138,6 +154,57 @@ export class VmMenu {
         menu.addMenuItem(row);
     }
 
+    _addConnectMenu(menu) {
+        const current = this._ext.connectionUri;
+        const item = new PopupMenu.PopupSubMenuMenuItem("Connect");
+        item.label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        item.label.text = `Connect  ${current}`;
+        menu.addMenuItem(item);
+
+        for (const uri of this._ext.connectionUris) {
+            const row = new PopupMenu.PopupMenuItem(uri);
+            row.label.clutter_text.ellipsize = Pango.EllipsizeMode.MIDDLE;
+            row.setOrnament(uri === current
+                ? PopupMenu.Ornament.CHECK
+                : PopupMenu.Ornament.NONE);
+            row.connect("activate", () => this._ext.connectLibvirt(uri));
+            item.menu.addMenuItem(row);
+        }
+
+        item.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        const entryRow = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+        const entry = new St.Entry({
+            hint_text: "qemu+ssh://user@host/system",
+            can_focus: true,
+            x_expand: true,
+            style_class: "vm-connect-entry",
+        });
+        const add = new St.Button({
+            label: "Add",
+            style_class: "popup-menu-item vm-submenu-button",
+            can_focus: true,
+        });
+        const addUri = () => {
+            const uri = normalizeLibvirtUri(entry.get_text());
+            if (!isValidLibvirtUri(uri)) {
+                entry.add_style_class_name("vm-connect-invalid");
+                return;
+            }
+            entry.remove_style_class_name("vm-connect-invalid");
+            entry.set_text("");
+            this._ext.connectLibvirt(uri);
+        };
+        entry.clutter_text.connect("activate", addUri);
+        entry.clutter_text.connect("notify::text", () => {
+            entry.remove_style_class_name("vm-connect-invalid");
+        });
+        add.connect("clicked", addUri);
+        entryRow.add_child(entry);
+        entryRow.add_child(add);
+        item.menu.addMenuItem(entryRow);
+    }
+
     _addVmMenuItem(menu, vm) {
         const isRunning = vm.state === "running";
         const stateClass = this._getStateClass(vm.state);
@@ -197,6 +264,10 @@ export class VmMenu {
 
         submenu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+        submenu.addMenuItem(this._createActionButton("Remote Desktop", () => {
+            this._ext._openConsole(vm.name);
+        }));
+
         const sshItem = isRunning ? this._createActionButton("SSH", () => {
             const defaultUser = this._ext._settings.get_string("ssh-default-user") || GLib.get_user_name();
             const savedUsers = this._ext._settings.get_value("ssh-usernames").deep_unpack();
@@ -221,7 +292,7 @@ export class VmMenu {
             if (vm.details && !needsIp) {
                 applyDetails(vm.details);
             } else {
-                getVmDetails(vm.name, isRunning)
+                getVmDetails(this._ext.connectionUri, vm.name, isRunning)
                     .then(details => {
                         vm.details = details;
                         applyDetails(details);
@@ -346,7 +417,7 @@ export class VmMenu {
             item.reactive = false;
             item.can_focus = false;
 
-            toggleAutoStart(vm.name, state)
+            toggleAutoStart(this._ext.connectionUri, vm.name, state)
                 .then(() => { enabled = state; vm.autostart = state; syncSwitch(); })
                 .catch(err => { syncSwitch(); this._ext._showError(`${vm.name}: ${err.message}`); })
                 .finally(() => { busy = false; item.reactive = true; item.can_focus = true; });

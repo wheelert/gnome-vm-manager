@@ -161,3 +161,11 @@
 .vm-panel-icon-danger { color: #f66151 !important; }
 .vm-panel-icon-warning { color: #f8e45c !important; }
 .vm-panel-icon-running { color: #8ff0a4 !important; }
+
+.vm-connect-entry {
+    min-width: 16em;
+}
+
+.vm-connect-invalid {
+    color: #f66151;
+}

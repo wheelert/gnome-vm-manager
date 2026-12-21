@@ -14,6 +14,18 @@
       <description>Selected terminal preset for SSH. Empty value preserves backward compatibility: old saved custom commands behave as Custom, otherwise Auto detection is used.</description>
     </key>
 
+    <key name="libvirt-uri" type="s">
+      <default>'qemu:///system'</default>
+      <summary>Active libvirt URI</summary>
+      <description>Hypervisor URI passed to virsh -c. qemu:///system is the local system connection.</description>
+    </key>
+
+    <key name="libvirt-uris" type="as">
+      <default>['qemu:///system', 'qemu:///session']</default>
+      <summary>Saved libvirt URIs</summary>
+      <description>URIs shown in the Connect menu, including ones added by the user.</description>
+    </key>
+
     <key name="ssh-default-user" type="s">
       <default>''</default>
       <summary>Default SSH username</summary>
